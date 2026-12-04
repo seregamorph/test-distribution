@@ -5,10 +5,12 @@ import com.github.seregamorph.testdistribution.SimpleDistributionProvider;
 import com.github.seregamorph.testdistribution.TestDistributionParameters;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -28,7 +30,8 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.surefire.api.testset.TestListResolver;
-import org.apache.maven.surefire.api.util.DefaultScanResult;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
 
 /**
  * This goal splits module test classes according to chosen {@link DistributionProvider} and writes the distribution
@@ -82,6 +85,14 @@ public class SplitMojo extends AbstractMojo {
     @Parameter(property = "testDistribution.shiftOffset")
     private int shiftOffset = 0;
 
+    /**
+     * Exclude abstract classes and interfaces matching the includes pattern (e.g. {@code AbstractServiceTest} base
+     * classes) from the distribution. Such classes are never executed by surefire/failsafe, but if they are present in
+     * a group, the group is not empty and a forked JVM is started just to run nothing.
+     */
+    @Parameter(property = "testDistribution.excludeAbstractClasses")
+    private boolean excludeAbstractClasses = true;
+
     @Override
     public void execute() throws MojoExecutionException {
         if (skip) {
@@ -114,10 +125,8 @@ public class SplitMojo extends AbstractMojo {
         getLog().info("Distributing test classes from " + testClassesDirectory + ", includes " + includes
                 + (excludes.isEmpty() ? "" : ", excludes " + excludes) + " to " + numGroups + " groups");
 
-        DefaultScanResult scanResult = scanTestClassesDirectory();
-
+        List<String> testClassNames = new ArrayList<>(scanTestClassesDirectory());
         Collection<URL> urls = getClasspathUrls();
-        List<String> testClassNames = new ArrayList<>(scanResult.getClasses());
         if (testClassNames.isEmpty()) {
             getLog().info("No matching test classes found in " + testClassesDirectory);
         }
@@ -214,9 +223,41 @@ public class SplitMojo extends AbstractMojo {
         return classpath.stream().map(SplitMojo::url).collect(Collectors.toList());
     }
 
-    private DefaultScanResult scanTestClassesDirectory() {
+    private List<String> scanTestClassesDirectory() {
         DirectoryScanner scanner = new DirectoryScanner(testClassesDirectory, new TestListResolver(includes, excludes));
-        return scanner.scan();
+        List<String> testClassNames = scanner.scan().getClasses();
+        if (!excludeAbstractClasses) {
+            return testClassNames;
+        }
+
+        List<String> result = new ArrayList<>();
+        List<String> excluded = new ArrayList<>();
+        for (String testClassName : testClassNames) {
+            if (isAbstractOrInterface(testClassName)) {
+                excluded.add(testClassName);
+            } else {
+                result.add(testClassName);
+            }
+        }
+        if (!excluded.isEmpty()) {
+            getLog().info("Excluded abstract test classes: " + Utils.getSimpleClassNames(excluded));
+        }
+        return result;
+    }
+
+    /**
+     * Checks the class access flags via static analysis of the class file, without class loading.
+     */
+    private boolean isAbstractOrInterface(String className) {
+        File classFile = new File(testClassesDirectory, className.replace('.', '/') + ".class");
+        try (InputStream in = Files.newInputStream(classFile.toPath())) {
+            int access = new ClassReader(in).getAccess();
+            return (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_INTERFACE)) != 0;
+        } catch (IOException | RuntimeException e) {
+            // keep the class in the distribution, surefire/failsafe will report the problem if any
+            getLog().warn("Failed to read class file " + classFile + " to check if it's abstract: " + e);
+            return false;
+        }
     }
 
     private static URL url(File file) {

@@ -22,6 +22,10 @@ by test groups.
 Another maven goal `filter` having an input the Number of current job reads such files and passes requested list of tests to surefire
 or failsafe plugin.
 
+Abstract classes and interfaces matching the `includes` patterns (e.g. `AbstractServiceTest` base classes) are excluded
+from the distribution by default, so they don't make a group non-empty and trigger a forked JVM that runs nothing.
+This can be disabled via `<excludeAbstractClasses>false</excludeAbstractClasses>`.
+
 ## Strong contracts
 The test distribution is reproducible (unless it's intentionally implemented the other way in custom `DistributionProvider`).
 This means it should be recalculated to the exactly same list on re-evaluation.
